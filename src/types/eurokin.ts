@@ -207,6 +207,7 @@ export interface AxialProfilePoint {
   kAdsH2?: number;
   keqKpAtm?: number;
   rIntrinsicMolKgS?: number;
+  dEffM2S?: number;
   thieleModulus?: number;
   equilibriumConversion?: number;
 }

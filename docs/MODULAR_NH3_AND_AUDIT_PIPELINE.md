@@ -58,14 +58,15 @@ This document describes the four modular engineering and auditing subsystems add
 
 **Files:** [`excel_audit_export.py`](file:///c:/Superceed_vscode/classified/sim-cat/excel_audit_export.py), [`server.py`](file:///c:/Superceed_vscode/classified/sim-cat/server.py), [`src/lib/excelAuditDownload.ts`](file:///c:/Superceed_vscode/classified/sim-cat/src/lib/excelAuditDownload.ts), [`src/App.tsx`](file:///c:/Superceed_vscode/classified/sim-cat/src/App.tsx), [`src/components/ReportExportModal.tsx`](file:///c:/Superceed_vscode/classified/sim-cat/src/components/ReportExportModal.tsx)
 
-Generates a 5-sheet, formula-driven `openpyxl` workbook (`SimCat_NH3_Audit_<YYYYMMDD_HHMM>.xlsx`) via `POST /api/audit/excel`:
-1. **`01_Audit_Summary_&_Metadata`** — metadata, physics toggles, thermodynamic consistency status, and live Excel mass/N-atom balance closure formulas.
-2. **`02_Species_&_NIST_Audit`** — $MW$, $\nu_i$, critical/LJ constants, Shomate coefficients, NIST audit pass/fail status, and stoichiometric mass check (`SUMPRODUCT`).
-3. **`03_Inputs_&_Catalyst_Specs`** — all operating, feed, reactor, and pellet inputs with units and formula-derived area/mass-flux checks.
-4. **`04_Kinetics_&_Equilibrium_Trace`** — raw Arrhenius / van 't Hoff parameters plus live Excel temperature-trace formulas for $k_f, k_r, K_{\text{ads},i}, K_{\text{eq}}$, and thermodynamic consistency `% diff`.
-5. **`05_Axial_Solver_Profile`** — node-by-node axial state ($z, W, T, P, \Delta P, \rho_g, \mu_g, u, G, F_i, P_i, k_f, k_r, K_{\text{ads},i}, K_{\text{eq}}, r_{\text{int}}, \phi, \eta, r_{\text{eff}}, X, X_{\text{eq}}$) with live Excel formulas for total mass flow $\sum F_i \cdot MW_i$ and `% error` at every node.
+Generates a lean, 100% formula-driven 2-tab `openpyxl` workbook (`SimCat_NH3_Audit_<YYYYMMDD_HHMM>.xlsx`) via `POST /api/audit/excel`:
+1. **`Executive_Audit`** — single-page summary (max 8 columns wide) with 4 compact tables:
+   - *Table A:* Operating, geometry, catalyst inputs & physics toggles (`enable_eta`, `enable_dP`), plus live Excel formulas for mole-fraction sum, `MW_0`, `F_N2,0`, `A_bed`, and mass flux `G`.
+   - *Table B:* Active participating species only (`N2`, `H2`, `NH3`, plus `Ar` only if present) with NIST audit status and live stoichiometric mass conservation formula (`SUMPRODUCT(MW, nu)`).
+   - *Table C:* Kinetics & equilibrium constant verification at Inlet, Mid-Bed ($z/L=0.5$), and Outlet with live Excel formulas for $k_f, k_r, K_{\text{eq}}, (k_f/k_r)^{0.5}$, and thermodynamic `% diff`.
+   - *Table D:* Key reactor audit KPIs (`X_N2,out`, `X_eq,out`, `Delta P` in bar, `Delta P / P_0`, `eta_min`, and `Max Mass Balance Err`) computed via live Excel formulas referencing `Axial_Profile`.
+2. **`Axial_Profile`** — 11 evenly spaced stations ($z/L = 0.0, 0.1, \dots, 1.0$) across 20 columns with Blue ODE solver state inputs (`T`, `P [bar]`, `F_i`, `D_eff`) and Black live Excel formulas for `z`, `dP`, partial pressures `p_i [bar]`, `k_f`, `k_r`, `r_intrinsic`, `Thiele phi`, `Effectiveness eta`, `r_effective`, `Conversion X [%]`, and `Mass Balance Err [%]`.
 
-**Formatting:** Frozen header panes, explicit **Units** rows, **Blue font** for inputs vs. **Black font** for Excel formulas, scientific/decimal number formatting, and generous auto-fitted column widths.
+**Formatting:** Frozen header panes, **Blue font (`#0000FF`)** for inputs/constants/solver states vs. **Black font (`#000000`)** for Excel formulas, pressures in `bar`, conversions in `%`, and auto-fitted column widths.
 
 ---
 

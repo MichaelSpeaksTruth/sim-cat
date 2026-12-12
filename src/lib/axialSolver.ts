@@ -347,6 +347,7 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
       Kp,
       equilibriumConversion,
       catalystBedDensity,
+      localDeff,
     };
   };
 
@@ -387,6 +388,7 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
     kAdsH2: initProps.kAdsH2,
     keqKpAtm: initProps.Kp,
     rIntrinsicMolKgS: initProps.rIntrinsic,
+    dEffM2S: initProps.localDeff,
     thieleModulus: initProps.phiThiele,
     equilibriumConversion: initProps.equilibriumConversion,
   });
@@ -492,6 +494,7 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
       kAdsH2: curProps.kAdsH2,
       keqKpAtm: curProps.Kp,
       rIntrinsicMolKgS: curProps.rIntrinsic,
+      dEffM2S: curProps.localDeff,
       thieleModulus: curProps.phiThiele,
       equilibriumConversion: curProps.equilibriumConversion,
     });

@@ -460,7 +460,7 @@ export function App() {
                             ? 'bg-emerald-50 border-emerald-200 text-emerald-600 cursor-wait'
                             : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-700 text-white'
                         }`}
-                        title="Download 5-sheet formula-driven engineering audit workbook (.xlsx)"
+                        title="Download 2-tab formula-driven engineering audit workbook (.xlsx)"
                       >
                         {isExportingExcel ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />

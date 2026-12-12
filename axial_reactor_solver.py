@@ -89,6 +89,7 @@ class AxialNodeState:
     k_ads_h2: float
     k_eq_kp_atm: float
     r_intrinsic_mol_kg_s: float
+    d_eff_m2_s: float
     thiele_modulus: float
     weisz_prater: float
     effectiveness_factor: float
@@ -347,6 +348,7 @@ def solve_nh3_axial_reactor(
             k_ads_h2=k_ads_h2,
             k_eq_kp_atm=kp_val,
             r_intrinsic_mol_kg_s=r_int,
+            d_eff_m2_s=d_eff,
             thiele_modulus=phi_thiele,
             weisz_prater=phi_wp,
             effectiveness_factor=eta,

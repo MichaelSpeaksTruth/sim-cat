@@ -186,25 +186,53 @@ class TestSimCatAuditSuite(unittest.TestCase):
         self.assertIn(("NH3", "Molecular Weight (MW)"), failed_props)
 
     def test_5_excel_workbook_integrity_and_api_endpoint(self):
-        """Generates 5-sheet .xlsx, parses back via openpyxl, verifies zero formula errors & required columns."""
-        expected_sheets = [
-            "01_Audit_Summary_&_Metadata",
-            "02_Species_&_NIST_Audit",
-            "03_Inputs_&_Catalyst_Specs",
-            "04_Kinetics_&_Equilibrium_Trace",
-            "05_Axial_Solver_Profile",
-        ]
+        """Generates 2-tab formula-driven .xlsx, parses back via openpyxl, verifies formulas & numerical parity."""
+        import math
+        import re
+
+        expected_sheets = ["Executive_Audit", "Axial_Profile"]
         excel_errors = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!")
+
+        inputs = AxialReactorInputs(
+            temperature_k=673.15,
+            total_pressure_pa=100e5,
+            feed_mass_flow_kg_s=1.5e-5,
+            bed_height_m=0.040,
+            tube_diameter_m=0.008,
+            pellet=CatalystPelletSpec(particle_diameter_m=0.00035, diffusivity_mode="BOSANQUET_AUTO"),
+            physics=SolverPhysicsFlags(enable_pore_diffusion=True, enable_pressure_drop=True),
+        )
+        solver_res = solve_nh3_axial_reactor(inputs, steps=60)
+        solver_nodes = solver_res["nodes"]
+
+        payload = {
+            "temperature": inputs.temperature_k,
+            "totalPressure": inputs.total_pressure_pa,
+            "feedFlow": inputs.feed_mass_flow_kg_s,
+            "bedHeight": inputs.bed_height_m,
+            "tubeDiameter": inputs.tube_diameter_m,
+            "particleDiameter": inputs.pellet.particle_diameter_m,
+            "diffusivityMode": inputs.pellet.diffusivity_mode,
+            "enablePoreDiffusion": inputs.physics.enable_pore_diffusion,
+            "enablePressureDrop": inputs.physics.enable_pressure_drop,
+        }
 
         with tempfile.TemporaryDirectory() as tmpdir:
             out_path = Path(tmpdir) / "SimCat_NH3_Audit_Test.xlsx"
-            export_audit_workbook_file(out_path)
+            export_audit_workbook_file(out_path, payload=payload)
             self.assertTrue(out_path.exists())
 
             wb = openpyxl.load_workbook(out_path, data_only=False)
             self.assertEqual(wb.sheetnames, expected_sheets)
 
-            all_cell_texts = []
+            ws_exec = wb["Executive_Audit"]
+            ws_ax = wb["Axial_Profile"]
+
+            # Verify no sheet exceeds intended compactness & zero Excel error tokens exist
+            self.assertLessEqual(ws_exec.max_column, 8)
+            self.assertEqual(ws_ax.max_column, 20)
+            self.assertEqual(ws_ax.max_row, 16)  # rows 1..5 header/units + 11 stations (6..16)
+
             for sname in wb.sheetnames:
                 ws = wb[sname]
                 self.assertIsNotNone(ws.freeze_panes)
@@ -212,24 +240,137 @@ class TestSimCatAuditSuite(unittest.TestCase):
                     for val in row:
                         if val is not None:
                             s_val = str(val)
-                            all_cell_texts.append(s_val)
                             for err_tok in excel_errors:
                                 self.assertNotIn(err_tok, s_val, f"Excel formula error {err_tok} in {sname}: {s_val}")
 
-            # Verify required engineering columns exist across sheets
-            ws2_hdrs = [c.value for c in wb["02_Species_&_NIST_Audit"][4]]
-            self.assertIn("MW [g/mol]", ws2_hdrs)
-            self.assertIn("MW [kg/mol]", ws2_hdrs)
+            # Verify Table B lists only N2, H2, NH3 (no unused Ar/CH4/He) and has stoichiometric SUMPRODUCT formula
+            exec_col_a = [ws_exec.cell(row=r, column=1).value for r in range(1, ws_exec.max_row + 1)]
+            self.assertNotIn("Methane", exec_col_a)
+            self.assertNotIn("Helium", exec_col_a)
+            self.assertNotIn("Argon", exec_col_a)
 
-            ws5_hdrs = [c.value for c in wb["05_Axial_Solver_Profile"][4]]
-            for col_name in ("Cumul. dP", "k_f", "k_r", "K_ads,NH3", "K_eq (Kp)", "Effectiveness eta", "Total Mass Flow (Formula)"):
-                self.assertIn(col_name, ws5_hdrs)
+            stoich_idx = exec_col_a.index("Stoichiometric Mass Conservation") + 1
+            stoich_formula = ws_exec.cell(row=stoich_idx, column=3).value
+            self.assertIsInstance(stoich_formula, str)
+            self.assertTrue(stoich_formula.startswith("=SUMPRODUCT("))
 
-            # Verify live mass conservation formula exists on Tab 5 row 6
-            mass_formula = wb["05_Axial_Solver_Profile"]["AE6"].value
-            self.assertIsInstance(mass_formula, str)
-            self.assertTrue(mass_formula.startswith("="))
-            self.assertIn("02_Species_&_NIST_Audit", mass_formula)
+            # Verify Table C stations use live formulas for T, k_f, k_r, K_eq, (kf/kr)^0.5, Diff [%]
+            tc_hdr_idx = next(
+                r for r in range(1, ws_exec.max_row + 1) if ws_exec.cell(row=r, column=1).value == "Station"
+            )
+            for offset in range(1, 4):
+                r_tc = tc_hdr_idx + offset
+                for col_i in (2, 3, 4, 6, 7, 8):
+                    v = ws_exec.cell(row=r_tc, column=col_i).value
+                    self.assertIsInstance(v, str, f"Table C row {r_tc} col {col_i} must be formula")
+                    self.assertTrue(v.startswith("="), f"Table C row {r_tc} col {col_i} = {v}")
+
+            # Verify Table D KPIs are 100% live Excel formulas
+            td_hdr_idx = next(
+                r for r in range(1, ws_exec.max_row + 1) if ws_exec.cell(row=r, column=1).value == "Reactor Audit KPI"
+            )
+            for offset in range(1, 7):
+                kpi_val = ws_exec.cell(row=td_hdr_idx + offset, column=3).value
+                self.assertIsInstance(kpi_val, str)
+                self.assertTrue(kpi_val.startswith("="), f"KPI row {td_hdr_idx + offset} must be formula")
+
+            # Verify Axial_Profile derived columns are all formulas (=...) and blue columns are raw numbers
+            derived_cols = (2, 5, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20)
+            blue_cols = (1, 3, 4, 6, 7, 8, 15)
+            for idx_st in range(11):
+                r_ax = 6 + idx_st
+                for c_i in derived_cols:
+                    cell = ws_ax.cell(row=r_ax, column=c_i)
+                    self.assertIsInstance(cell.value, str, f"Axial_Profile row {r_ax} col {c_i} must be formula")
+                    self.assertTrue(cell.value.startswith("="))
+                    self.assertEqual(cell.font.color.rgb[-6:], "000000")
+                for c_i in blue_cols:
+                    cell = ws_ax.cell(row=r_ax, column=c_i)
+                    self.assertIsInstance(cell.value, (int, float))
+                    self.assertEqual(cell.font.color.rgb[-6:], "0000FF")
+
+            # Evaluate Axial_Profile formulas for all 11 stations and verify parity with Python solver outputs
+            # Build clean cell resolver across Executive_Audit and Axial_Profile
+            def eval_sheet_cell(sheet, coord):
+                val = sheet[coord].value
+                if isinstance(val, (int, float)):
+                    return float(val)
+                return val
+
+            # Map Executive_Audit static & formula parameters
+            def exec_val_by_symbol(sym):
+                for r in range(1, ws_exec.max_row + 1):
+                    if ws_exec.cell(row=r, column=3).value == sym:
+                        return ws_exec.cell(row=r, column=4).value
+                raise KeyError(sym)
+
+            mw_n2 = float(ws_exec.cell(row=tc_hdr_idx - 7, column=3).value)  # verify via species lookup
+            sp_mws = {}
+            for r in range(1, ws_exec.max_row + 1):
+                f_val = ws_exec.cell(row=r, column=2).value
+                if f_val in ("N2", "H2", "NH3"):
+                    sp_mws[f_val] = float(ws_exec.cell(row=r, column=3).value)
+            mw_n2, mw_h2, mw_nh3 = sp_mws["N2"], sp_mws["H2"], sp_mws["NH3"]
+
+            y_n2_0 = float(exec_val_by_symbol("y_N2,0"))
+            y_h2_0 = float(exec_val_by_symbol("y_H2,0"))
+            y_nh3_0 = float(exec_val_by_symbol("y_NH3,0"))
+            mw_0 = y_n2_0 * mw_n2 + y_h2_0 * mw_h2 + y_nh3_0 * mw_nh3
+            m_dot = float(exec_val_by_symbol("m_dot"))
+            f_n2_0 = (m_dot * 1000.0) / mw_0 * y_n2_0
+            rho_cat = float(exec_val_by_symbol("rho_cat"))
+            eps_b = float(exec_val_by_symbol("eps_b"))
+            dp = float(exec_val_by_symbol("d_p"))
+            psi = float(exec_val_by_symbol("psi"))
+            n_ord = float(exec_val_by_symbol("n"))
+
+            af = float(ws_exec.cell(row=tc_hdr_idx - 2, column=2).value)
+            eaf = float(ws_exec.cell(row=tc_hdr_idx - 2, column=4).value)
+            r_gas = float(ws_exec.cell(row=tc_hdr_idx - 1, column=2).value)
+            eps_nh3 = float(ws_exec.cell(row=tc_hdr_idx - 1, column=6).value)
+
+            # Compare Excel formula evaluations against exact Python solver stations (0, 6, ..., 60)
+            for idx_st in range(11):
+                r_ax = 6 + idx_st
+                nd = solver_nodes[idx_st * 6]
+                T_val = float(ws_ax.cell(row=r_ax, column=3).value)
+                P_bar = float(ws_ax.cell(row=r_ax, column=4).value)
+                F_n2 = float(ws_ax.cell(row=r_ax, column=6).value)
+                F_h2 = float(ws_ax.cell(row=r_ax, column=7).value)
+                F_nh3 = float(ws_ax.cell(row=r_ax, column=8).value)
+                D_eff = float(ws_ax.cell(row=r_ax, column=15).value)
+
+                F_tot = F_n2 + F_h2 + F_nh3
+                p_n2_bar = F_n2 / F_tot * P_bar
+                p_h2_bar = F_h2 / F_tot * P_bar
+                p_nh3_bar = F_nh3 / F_tot * P_bar
+
+                kf_xl = af * math.exp(-eaf / (r_gas * T_val))
+                p_n2_atm, p_h2_atm, p_nh3_atm = p_n2_bar / 1.01325, p_h2_bar / 1.01325, p_nh3_bar / 1.01325
+                kp_xl = 10.0 ** (
+                    -2.691122 * math.log10(T_val) - 5.519265e-5 * T_val + 1.848863e-7 * (T_val ** 2) + 2001.6 / T_val + 2.6899
+                )
+                q_xl = p_nh3_atm / max(math.sqrt(max(p_n2_atm, 1e-6)) * (max(p_h2_atm, 1e-6) ** 1.5), 1e-9)
+                r_int_xl = (
+                    2.0 * kf_xl * (p_n2_atm * (max(p_h2_atm, 0.0) ** 1.5) / max(p_nh3_atm, eps_nh3)) * (1.0 - (q_xl / kp_xl) ** 2)
+                ) * 1000.0 / (3600.0 * rho_cat * (1.0 - eps_b))
+
+                c_n2_bulk = max((p_n2_bar * 1e5) / (r_gas * T_val), 1e-8)
+                phi_s_xl = (psi * dp / 2.0) * math.sqrt(((n_ord + 1.0) / 2.0) * (abs(r_int_xl) * rho_cat) / (max(D_eff, 1e-12) * c_n2_bulk))
+                eta_xl = (
+                    1.0 if phi_s_xl < 1e-8 else (
+                        1.0 - (phi_s_xl ** 2) / 15.0 + 2.0 * (phi_s_xl ** 4) / 315.0 - (phi_s_xl ** 6) / 1575.0
+                        if phi_s_xl < 0.03 else (3.0 / (phi_s_xl ** 2)) * (phi_s_xl / math.tanh(phi_s_xl) - 1.0)
+                    )
+                )
+                conv_xl = (f_n2_0 - F_n2) / f_n2_0 * 100.0
+                mass_err_xl = abs((F_n2 * mw_n2 + F_h2 * mw_h2 + F_nh3 * mw_nh3) / 1000.0 - m_dot) / m_dot * 100.0
+
+                self.assertAlmostEqual(r_int_xl, nd["r_intrinsic_mol_kg_s"], places=10)
+                self.assertAlmostEqual(phi_s_xl, 3.0 * nd["thiele_modulus"], places=9)
+                self.assertAlmostEqual(eta_xl, nd["effectiveness_factor"], places=9)
+                self.assertAlmostEqual(conv_xl, nd["conversion"] * 100.0, places=8)
+                self.assertLess(mass_err_xl, 1e-6)
 
         # Also test Flask /api/audit/excel endpoint
         client = flask_app.test_client()

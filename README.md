@@ -121,7 +121,7 @@ The complete four-benchmark experimental reproduction matrix reflects canonical 
    - Centralized, strongly-typed $\text{NH}_3$ kinetic/thermodynamic config ([`nh3_system_config.py`](file:///c:/Superceed_vscode/classified/sim-cat/nh3_system_config.py), [`src/lib/nh3SystemConfig.ts`](file:///c:/Superceed_vscode/classified/sim-cat/src/lib/nh3SystemConfig.ts)) decoupling rate constants ($k_f, k_r$), van 't Hoff adsorption constants ($K_{\text{ads},i}$), and equilibrium ($K_{\text{eq}}$), with automated thermodynamic consistency checks and proprietary override hooks.
    - Coupled pore diffusion (Bosanquet + Thiele/effectiveness $\eta$) and Ergun pressure drop ($\frac{dP}{dz}$) toggles (`enablePoreDiffusion`, `enablePressureDrop`, `pelletShapeFactor`, `reactionMode`) in both TypeScript and Python ([`axial_reactor_solver.py`](file:///c:/Superceed_vscode/classified/sim-cat/axial_reactor_solver.py)).
    - Automated random NIST thermochemical & transport data audit pipeline ([`scripts/nist_data_audit.py`](file:///c:/Superceed_vscode/classified/sim-cat/scripts/nist_data_audit.py)) generating JSON/CSV discrepancy reports.
-   - 5-sheet formula-driven `openpyxl` audit workbook generator ([`excel_audit_export.py`](file:///c:/Superceed_vscode/classified/sim-cat/excel_audit_export.py)) exposed via `POST /api/audit/excel` and the **Download Supervised Audit (.xlsx)** button in Results Explorer & Report Export.
+   - Lean 2-tab formula-driven `openpyxl` audit workbook generator (`Executive_Audit` & `Axial_Profile`, [`excel_audit_export.py`](file:///c:/Superceed_vscode/classified/sim-cat/excel_audit_export.py)) exposed via `POST /api/audit/excel` and the **Download Supervised Audit (.xlsx)** button in Results Explorer & Report Export.
 
 ---
 

@@ -1,4 +1,11 @@
 import { BulkGasType } from '../lib/nistAmmoniaData';
+import type {
+  CatalyticReactionSystemConfig,
+  DiffusivityMode,
+  ProprietaryKineticOverrides,
+  ReactionMode,
+  ThermodynamicConsistencyCheck,
+} from '../lib/nh3SystemConfig';
 
 export type NavigationSection =
   | 'overview'
@@ -48,6 +55,15 @@ export interface ReactorInputs {
   catalystThermalCond: number;    // Catalyst thermal conductivity [W/m-K]
   pelletPorosity: number;         // Catalyst internal porosity [-]
   pelletTortuosity: number;       // Catalyst internal tortuosity [-]
+  pelletShapeFactor?: number;     // Sphericity / shape factor psi [0.1 - 1.0, default 1.0]
+  meanPoreDiameterM?: number;     // Mean catalyst pore diameter [m] (default 10 nm)
+  diffusivityMode?: DiffusivityMode; // 'USER_SUPPLIED' | 'BOSANQUET_AUTO'
+
+  // Coupled Physics & Reaction Mode Toggles
+  enablePoreDiffusion?: boolean;  // Toggle internal pore diffusion resistance (eta < 1 vs eta = 1)
+  enablePressureDrop?: boolean;   // Toggle Ergun axial pressure drop (dP/dz vs isobaric)
+  reactionMode?: ReactionMode;    // 'reversible' | 'synthesis' | 'decomposition'
+  proprietaryKineticOverrides?: ProprietaryKineticOverrides;
 
   // Inert Dilution (Berger Criterion)
   inertMass: number;              // Inert diluent mass [kg]
@@ -164,11 +180,35 @@ export interface AxialProfilePoint {
   yN2: number;            // Mole fraction N2 [-]
   yH2: number;            // Mole fraction H2 [-]
   yNH3: number;           // Mole fraction NH3 [-]
-  reactionRate: number;   // Observed reaction rate [mol/(kg-cat·s)]
+  yInert?: number;        // Mole fraction Inerts [-]
+  reactionRate: number;   // Observed/effective reaction rate [mol/(kg-cat·s)]
   effectiveness: number;  // Local effectiveness factor eta [-]
   weiszPrater: number;    // Local Weisz-Prater modulus Phi [-]
   carberry: number;       // Local Carberry number Ca [-]
   deltaP: number;         // Cumulative pressure drop [Pa]
+  // Extended audit trace fields
+  catalystWeightKg?: number;
+  gasDensityKgM3?: number;
+  gasViscosityPaS?: number;
+  superficialVelocityMS?: number;
+  massFluxKgM2S?: number;
+  flowN2MolS?: number;
+  flowH2MolS?: number;
+  flowNH3MolS?: number;
+  flowInertMolS?: number;
+  totalMassFlowKgS?: number;
+  pN2Pa?: number;
+  pH2Pa?: number;
+  pNH3Pa?: number;
+  kfValue?: number;
+  krValue?: number;
+  kAdsNH3?: number;
+  kAdsN2?: number;
+  kAdsH2?: number;
+  keqKpAtm?: number;
+  rIntrinsicMolKgS?: number;
+  thieleModulus?: number;
+  equilibriumConversion?: number;
 }
 
 export interface SimulationResult {
@@ -190,6 +230,8 @@ export interface SimulationResult {
   totalDeltaP: number;
   outletConversion: number;
   ammoniaProductionRateKgH: number; // Commercial ammonia rate kg/h
+  thermodynamicConsistency?: ThermodynamicConsistencyCheck;
+  nh3ConfigSnapshot?: CatalyticReactionSystemConfig;
 }
 
 export interface PresetScenario {

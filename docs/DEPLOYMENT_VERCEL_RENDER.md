@@ -2,7 +2,7 @@
 
 **Architecture Model**: Decoupled Static Edge SPA + Dedicated Python Web Service  
 **Frontend Platform**: [Vercel](https://vercel.com) (React 18, Vite, Tailwind CSS v4, KaTeX)  
-**Backend Platform**: [Render](https://render.com) (Python 3.13, Flask, NumPy, Pandas, Gunicorn)
+**Backend Platform**: [Render](https://render.com) (Python 3.13, Flask, NumPy, SciPy, Pandas, OpenPyXL, Gunicorn)
 
 ---
 
@@ -35,7 +35,7 @@
 
 ## 2. Render Deployment (Python Backend)
 
-Render hosts the Python Flask API (`server.py`, `simcat_engine.py`, `eurokin_engine.py`).
+Render hosts the Python Flask API (`server.py`, `simcat_engine.py`, `eurokin_engine.py`, `nh3_system_config.py`, `axial_reactor_solver.py`, `excel_audit_export.py`) exposing `/health`, `/api/assess`, `/api/audit/excel`, and `/api/audit/nist`.
 
 ### Step 2.1: Render Web Service Settings
 In your [Render Dashboard](https://dashboard.render.com/):

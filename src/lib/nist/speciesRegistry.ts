@@ -21,7 +21,7 @@ export const NIST_SPECIES_REGISTRY: Record<'N2' | 'H2' | 'NH3' | 'Ar' | 'CH4' | 
     casNumber: '7664-41-7',
     webBookUrl: 'https://webbook.nist.gov/cgi/cbook.cgi?ID=C7664417&Units=SI',
     molarMass: {
-      value: 0.0170305,
+      value: 0.01703052,
       symbol: 'M_{NH_3}',
       units: 'kg/mol',
       sourceOrganization: 'NIST Chemistry WebBook, SRD 69',

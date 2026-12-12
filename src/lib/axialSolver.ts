@@ -9,8 +9,15 @@
 
 import { ReactorInputs, AxialProfilePoint } from '../types/eurokin';
 import { BULK_GAS_CONFIGS } from './nistAmmoniaData';
+import { NIST_SPECIES_REGISTRY } from './nist/speciesRegistry';
 import { calculateMixtureProperties, calculateReactionEquilibrium, calculateMixtureEnthalpy } from './nist/propertyCorrelationEngine';
 import { solveAdaptiveDopri5, AdaptiveSolverOptions, AdaptiveStepResult } from './adaptiveOdeSolver';
+import {
+  buildDefaultNH3SystemConfig,
+  evaluateArrheniusRateConstant,
+  evaluateAdsorptionConstantAtm,
+  evaluateNH3EquilibriumKp,
+} from './nh3SystemConfig';
 
 const R_GAS = 8.314462618; // J/(mol·K)
 const P_ATM = 101325.0;     // Pa
@@ -50,10 +57,21 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
     inertMass: wInert,
     inertDensity: rhoInert,
     reactionOrder: nOrder,
-    effectiveDiffusivity: Deff,
+    effectiveDiffusivity: DeffUser,
     reactantMoleFraction: yNH3_feed,
     bulkGasType,
   } = inputs;
+
+  const enablePoreDiffusion = inputs.enablePoreDiffusion ?? true;
+  const enablePressureDrop = inputs.enablePressureDrop ?? true;
+  const pelletShapeFactor = Math.min(1.0, Math.max(0.1, inputs.pelletShapeFactor ?? 1.0));
+  const pelletPorosity = Math.min(0.95, Math.max(0.01, inputs.pelletPorosity ?? 0.38));
+  const pelletTortuosity = Math.max(1.0, inputs.pelletTortuosity ?? 3.3);
+  const meanPoreDiameterM = Math.max(1e-10, inputs.meanPoreDiameterM ?? 1.0e-8);
+  const diffusivityMode = inputs.diffusivityMode ?? (DeffUser > 0 ? 'USER_SUPPLIED' : 'BOSANQUET_AUTO');
+  const reactionMode = inputs.reactionMode ?? 'reversible';
+
+  const nh3Config = buildDefaultNH3SystemConfig(inputs.proprietaryKineticOverrides);
 
   const Twall = inputs.wallTemperature ?? Math.max(T_feed - 15.0, 350.0);
   const U = inputs.coolingCoefficientU ?? 280.0; // W/(m²·K)
@@ -71,7 +89,7 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
   const yH2_0 = feedFractions ? feedFractions.yH2 : remaining * cfg.h2Ratio;
   const yN2_0 = feedFractions ? feedFractions.yN2 : remaining * cfg.n2Ratio;
   const yInert_0 = feedFractions ? (feedFractions.yInerts ?? (feedFractions as any).yAr ?? 0.0) : remaining * cfg.inertRatio;
-  const epsNH3 = inputs.epsilonNH3 ?? 1e-4; // Regularization floor [atm]
+  const epsNH3 = inputs.epsilonNH3 ?? nh3Config.epsilonNH3Atm; // Regularization floor [atm]
 
   // Inlet mixture properties for feed molar flow calculation
   const initMixProps = calculateMixtureProperties(T_feed, P_feed, {
@@ -83,6 +101,9 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
 
   const totalMolarFlow0 = m_dot / initMixProps.molarMassKgMol; // mol/s total
   const F_N2_0 = Math.max(1e-9, totalMolarFlow0 * yN2_0);
+  const F_H2_0 = totalMolarFlow0 * yH2_0;
+  const F_NH3_0 = totalMolarFlow0 * yNH3_0;
+  const F_Inert_0 = totalMolarFlow0 * yInert_0;
 
   const dz = L / steps;
   const points: AxialProfilePoint[] = [];
@@ -109,6 +130,17 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
     const yNH3 = Math.max(0.0, (yNH3_0 + 2.0 * yN2_0 * safeX) / totalMolesRelative);
     const yInert = Math.max(0.0, (yInert_0) / totalMolesRelative);
 
+    // Component molar flows [mol/s] and total mass flow [kg/s]
+    const flowN2MolS = F_N2_0 * (1.0 - safeX);
+    const flowH2MolS = Math.max(0.0, F_H2_0 - 3.0 * F_N2_0 * safeX);
+    const flowNH3MolS = Math.max(0.0, F_NH3_0 + 2.0 * F_N2_0 * safeX);
+    const flowInertMolS = F_Inert_0;
+    const totalMassFlowKgS =
+      flowN2MolS * NIST_SPECIES_REGISTRY.N2.molarMass.value +
+      flowH2MolS * NIST_SPECIES_REGISTRY.H2.molarMass.value +
+      flowNH3MolS * NIST_SPECIES_REGISTRY.NH3.molarMass.value +
+      flowInertMolS * NIST_SPECIES_REGISTRY.Ar.molarMass.value;
+
     // Evaluate rigorous real-gas mixture transport and thermodynamic properties at local state
     const mixProps = calculateMixtureProperties(curT, curP, {
       N2: yN2,
@@ -123,81 +155,126 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
     const dHrLocal = mixProps.reactionEnthalpyJMol;
     const Dmol = mixProps.diffusivityNH3MixM2S;
 
-    const u0 = m_dot / (A_bed * Math.max(rhoG, 1e-4));
-    const Re = (dp * rhoG * u0) / Math.max(muG, 1e-9);
+    // Superficial mass velocity G [kg/(m^2·s)] and superficial velocity u0 [m/s]
+    const G_massFlux = m_dot / Math.max(A_bed, 1e-12);
+    const u0 = G_massFlux / Math.max(rhoG, 1e-4);
+    const safeDp = Math.max(dp, 1e-12);
+    const Re = (safeDp * G_massFlux) / Math.max(muG, 1e-9);
 
-    // Ergun pressure drop gradient dP/dz [Pa/m]
-    const fm = ((1.0 - epsB) / Math.pow(epsB, 3)) * (1.75 + (150.0 * (1.0 - epsB) / Math.max(Re, 1e-5)));
-    const dP_dz = - (fm * rhoG * Math.pow(u0, 2)) / dp;
+    // Ergun pressure drop gradient dP/dz [Pa/m]:
+    // dP/dz = -(G / (rho_g * d_p)) * ((1 - eps_b) / eps_b^3) * [150*(1 - eps_b)*mu_g/d_p + 1.75*G]
+    let dP_dz = 0.0;
+    if (enablePressureDrop) {
+      const voidFactor = (1.0 - epsB) / Math.pow(epsB, 3);
+      const viscousTerm = (150.0 * (1.0 - epsB) * muG) / safeDp;
+      const inertialTerm = 1.75 * G_massFlux;
+      dP_dz = -(G_massFlux / (Math.max(rhoG, 1e-4) * safeDp)) * voidFactor * (viscousTerm + inertialTerm);
+    }
 
-    // Partial pressures in atm
+    // Partial pressures in atm and Pa
     const Patm = Math.max(curP, 1e5) / P_ATM;
     const pN2 = yN2 * Patm;
     const pH2 = yH2 * Patm;
     const pNH3 = yNH3 * Patm;
 
-    // 1. Dyson & Baddour (1968) Industrial Arrhenius Rate Constants
-    // k1 = 1.79e4 * exp(-87090 / RT) [mol/(kg-cat · s · atm^1.5)]
+    // Decoupled Parameter Class 1: Arrhenius forward & reverse rate constants (k_f, k_r)
     const safeT = Math.max(curT, 250.0);
-    const k1 = 1.79e4 * Math.exp(-87090.0 / (R_GAS * safeT));
+    const k1 = evaluateArrheniusRateConstant(nh3Config.forwardRate, safeT);
+    const k2 = evaluateArrheniusRateConstant(nh3Config.reverseRate, safeT);
 
-    // 2. Equilibrium Constant K_p for: 0.5 N2 + 1.5 H2 <=> NH3
+    // Decoupled Parameter Class 2: van 't Hoff adsorption equilibrium constants (K_ads,i)
+    const kAdsNH3 = evaluateAdsorptionConstantAtm(nh3Config.adsorptionConstants.NH3, safeT);
+    const kAdsN2 = evaluateAdsorptionConstantAtm(nh3Config.adsorptionConstants.N2, safeT);
+    const kAdsH2 = evaluateAdsorptionConstantAtm(nh3Config.adsorptionConstants.H2, safeT);
+
+    // Decoupled Parameter Class 3: Overall thermodynamic equilibrium constant K_p
     let Kp: number;
     if (inputs.thermodynamicStrategy === 'NIST_FUNDAMENTAL_CONSISTENT') {
       const rxnEq = calculateReactionEquilibrium(safeT, curP, { yN2, yH2, yNH3, yInert });
       Kp = Math.exp(-rxnEq.deltaReactionGibbsJMol / (R_GAS * safeT));
     } else {
-      // Default: Dyson & Baddour (1968) literature correlation
-      const log10Kp = -2.691122 * Math.log10(safeT) - (5.519265e-5 * safeT) + (1.848863e-7 * Math.pow(safeT, 2)) + (2001.6 / safeT) + 2.6899;
-      Kp = Math.pow(10.0, log10Kp);
+      Kp = evaluateNH3EquilibriumKp(safeT, nh3Config.equilibriumSpec.method).kpActiveAtmInv;
     }
 
-    // 3. Thermodynamic Reaction Quotient Q = p_NH3 / (p_N2^0.5 * p_H2^1.5) [atm^-1]
+    // Thermodynamic Reaction Quotient Q = p_NH3 / (p_N2^0.5 * p_H2^1.5) [atm^-1]
     const denomQ = Math.sqrt(Math.max(pN2, 1e-6)) * Math.pow(Math.max(pH2, 1e-6), 1.5);
     const Q = pNH3 / Math.max(denomQ, 1e-9);
 
-    // 4. Authoritative Reversible Temkin-Pyzhev / Dyson & Baddour (1968) Rate:
-    // r = 2 * k1 * (p_N2 * p_H2^1.5 / (p_NH3 + eps)) * (1 - (Q / Kp)^2)
-    // Strictly satisfies thermodynamic equilibrium: r = 0 identically when Q = Kp.
-    // If both pH2 and pNH3 approach zero (e.g. pure N2 feed), net rate is identically zero.
+    // Analytical equilibrium conversion X_eq at local (T, P) for stoichiometric reference
+    const kpTimesP = Kp * Patm;
+    const equilibriumConversion = Math.min(0.999, Math.max(0.001, kpTimesP / (1.0 + kpTimesP)));
+
+    // Reversible Temkin-Pyzhev / Dyson & Baddour (1968) or LHHW-coupled rate
     let rateKmolM3H: number;
     if (pH2 <= 1e-9 && pNH3 <= 1e-9) {
       rateKmolM3H = 0.0;
+    } else if (nh3Config.kineticModelForm === 'LHHW_ADSORPTION_COUPLED') {
+      const denomSite = Math.pow(
+        1.0 +
+          Math.pow(kAdsN2 * Math.max(pN2, 0.0), nh3Config.adsorptionConstants.N2.exponent) +
+          Math.pow(kAdsH2 * Math.max(pH2, 0.0), nh3Config.adsorptionConstants.H2.exponent) +
+          Math.pow(kAdsNH3 * Math.max(pNH3, 0.0), nh3Config.adsorptionConstants.NH3.exponent),
+        2
+      );
+      const drivingForce = 1.0 - Math.pow(Q / Math.max(Kp, 1e-9), 2);
+      rateKmolM3H = 2.0 * k1 * ((pN2 * Math.pow(Math.max(pH2, 0.0), 1.5)) / Math.max(denomSite, 1e-9)) * drivingForce;
     } else {
       const forwardTerm = 2.0 * k1 * (pN2 * Math.pow(Math.max(pH2, 0.0), 1.5) / Math.max(pNH3, epsNH3));
       const drivingForce = 1.0 - Math.pow(Q / Math.max(Kp, 1e-9), 2);
       rateKmolM3H = forwardTerm * drivingForce; // kmol/(m³_bed · h)
     }
 
+    if (reactionMode === 'synthesis') {
+      rateKmolM3H = Math.max(0.0, rateKmolM3H);
+    } else if (reactionMode === 'decomposition') {
+      rateKmolM3H = Math.min(0.0, rateKmolM3H);
+    }
+
     // Convert to SI rate per kg catalyst: mol/(kg-cat · s) = (rateKmolM3H * 1000) / (3600 * rhoCat * (1 - epsB))
     const rIntrinsic = (rateKmolM3H * 1000.0) / (3600.0 * rhoCat * (1.0 - epsB));
 
-    // Local Weisz-Prater modulus & internal effectiveness factor
-    const C_Abulk = (yN2 * curP) / (R_GAS * curT);
-    const RvA = Math.abs(rIntrinsic) * rhoCat;
-    const charLen = dp / 6.0;
-    const Phi = ((nOrder + 1.0) / 2.0) * (RvA * Math.pow(charLen, 2)) / (Math.max(Deff, 1e-12) * Math.max(C_Abulk, 1e-8));
-
-    const phiThiele = Math.sqrt(Math.max(Phi, 1e-8));
-    // High-order Taylor series for small argument x = 3*phiThiele to eliminate branch jump discontinuity at phi = 0.1
-    // Matches analytical branch coth(x)/x - 1/x^2 to within 3.8e-13 at boundary x = 0.03
-    const xThiele = 3.0 * phiThiele;
-    let eta: number;
-    if (xThiele < 0.03) {
-      const x2 = xThiele * xThiele;
-      eta = 1.0 - x2 / 15.0 + (2.0 * x2 * x2) / 315.0 - (x2 * x2 * x2) / 1575.0;
-    } else {
-      eta = (1.0 / phiThiele) * (1.0 / Math.tanh(xThiele) - 1.0 / xThiele);
+    // Effective pore diffusivity: user-supplied or Bosanquet Knudsen + molecular estimation
+    let localDeff = DeffUser;
+    if (diffusivityMode === 'BOSANQUET_AUTO' || !(localDeff > 0)) {
+      const M_NH3 = NIST_SPECIES_REGISTRY.NH3.molarMass.value;
+      const dKnudsen = (meanPoreDiameterM / 3.0) * Math.sqrt((8.0 * R_GAS * safeT) / (Math.PI * M_NH3));
+      const dPore = 1.0 / ((1.0 / Math.max(Dmol, 1e-12)) + (1.0 / Math.max(dKnudsen, 1e-12)));
+      localDeff = (pelletPorosity / pelletTortuosity) * dPore;
     }
-    eta = Math.max(0.01, Math.min(1.0, eta));
+
+    // Local Weisz-Prater modulus, Thiele modulus, and internal effectiveness factor eta
+    const C_Abulk = (yN2 * curP) / (R_GAS * safeT);
+    const RvA = Math.abs(rIntrinsic) * rhoCat;
+    const charLen = (pelletShapeFactor * Math.max(dp, 0.0)) / 6.0;
+    const Phi =
+      dp <= 1e-12
+        ? 0.0
+        : ((nOrder + 1.0) / 2.0) * (RvA * Math.pow(charLen, 2)) / (Math.max(localDeff, 1e-12) * Math.max(C_Abulk, 1e-8));
+
+    const phiThiele = Math.sqrt(Math.max(Phi, 0.0));
+    const xThiele = 3.0 * phiThiele;
+    let eta = 1.0;
+    if (enablePoreDiffusion) {
+      if (dp <= 1e-12 || xThiele < 1e-6) {
+        eta = 1.0;
+      } else if (xThiele < 0.03) {
+        const x2 = xThiele * xThiele;
+        eta = 1.0 - x2 / 15.0 + (2.0 * x2 * x2) / 315.0 - (x2 * x2 * x2) / 1575.0;
+      } else {
+        eta = (1.0 / phiThiele) * (1.0 / Math.tanh(xThiele) - 1.0 / xThiele);
+      }
+      eta = Math.max(1e-6, Math.min(1.0, eta));
+    } else {
+      eta = 1.0;
+    }
 
     const rObs = eta * rIntrinsic;
 
     // Wakao Sh & Carberry number
     const Sc = muG / (rhoG * Math.max(Dmol, 1e-12));
     const Sh = 2.0 + 1.1 * Math.pow(Math.max(Re, 1e-4), 0.6) * Math.pow(Sc, 1.0 / 3.0);
-    const kg = (Sh * Dmol) / dp;
-    const av = 6.0 / dp;
+    const kg = (Sh * Dmol) / safeDp;
+    const av = 6.0 / (pelletShapeFactor * safeDp);
     const Ca = RvA / (kg * av * Math.max(C_Abulk, 1e-8));
 
     // dX/dz for limiting reactant N2:
@@ -241,12 +318,35 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
       dT_dz,
       dP_dz,
       rObs,
+      rIntrinsic,
       eta,
       Phi,
+      phiThiele,
       Ca,
       yN2,
       yH2,
       yNH3,
+      yInert,
+      rhoG,
+      muG,
+      u0,
+      G_massFlux,
+      flowN2MolS,
+      flowH2MolS,
+      flowNH3MolS,
+      flowInertMolS,
+      totalMassFlowKgS,
+      pN2Pa: yN2 * curP,
+      pH2Pa: yH2 * curP,
+      pNH3Pa: yNH3 * curP,
+      k1,
+      k2,
+      kAdsNH3,
+      kAdsN2,
+      kAdsH2,
+      Kp,
+      equilibriumConversion,
+      catalystBedDensity,
     };
   };
 
@@ -261,11 +361,34 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
     yN2: initProps.yN2,
     yH2: initProps.yH2,
     yNH3: initProps.yNH3,
+    yInert: initProps.yInert,
     reactionRate: initProps.rObs,
     effectiveness: initProps.eta,
     weiszPrater: initProps.Phi,
     carberry: initProps.Ca,
     deltaP: 0.0,
+    catalystWeightKg: 0.0,
+    gasDensityKgM3: initProps.rhoG,
+    gasViscosityPaS: initProps.muG,
+    superficialVelocityMS: initProps.u0,
+    massFluxKgM2S: initProps.G_massFlux,
+    flowN2MolS: initProps.flowN2MolS,
+    flowH2MolS: initProps.flowH2MolS,
+    flowNH3MolS: initProps.flowNH3MolS,
+    flowInertMolS: initProps.flowInertMolS,
+    totalMassFlowKgS: initProps.totalMassFlowKgS,
+    pN2Pa: initProps.pN2Pa,
+    pH2Pa: initProps.pH2Pa,
+    pNH3Pa: initProps.pNH3Pa,
+    kfValue: initProps.k1,
+    krValue: initProps.k2,
+    kAdsNH3: initProps.kAdsNH3,
+    kAdsN2: initProps.kAdsN2,
+    kAdsH2: initProps.kAdsH2,
+    keqKpAtm: initProps.Kp,
+    rIntrinsicMolKgS: initProps.rIntrinsic,
+    thieleModulus: initProps.phiThiele,
+    equilibriumConversion: initProps.equilibriumConversion,
   });
 
   let solverStatus: 'CONVERGED' | 'TERMINATED_PRESSURE_DEPLETION' | 'TERMINATED_SONIC_CHOKING' = 'CONVERGED';
@@ -343,11 +466,34 @@ export function solveAxialProfilesWithConvergence(inputs: ReactorInputs, steps =
       yN2: curProps.yN2,
       yH2: curProps.yH2,
       yNH3: curProps.yNH3,
+      yInert: curProps.yInert,
       reactionRate: curProps.rObs,
       effectiveness: curProps.eta,
       weiszPrater: curProps.Phi,
       carberry: curProps.Ca,
       deltaP: cumulativeDeltaP,
+      catalystWeightKg: curProps.catalystBedDensity * A_bed * z,
+      gasDensityKgM3: curProps.rhoG,
+      gasViscosityPaS: curProps.muG,
+      superficialVelocityMS: curProps.u0,
+      massFluxKgM2S: curProps.G_massFlux,
+      flowN2MolS: curProps.flowN2MolS,
+      flowH2MolS: curProps.flowH2MolS,
+      flowNH3MolS: curProps.flowNH3MolS,
+      flowInertMolS: curProps.flowInertMolS,
+      totalMassFlowKgS: curProps.totalMassFlowKgS,
+      pN2Pa: curProps.pN2Pa,
+      pH2Pa: curProps.pH2Pa,
+      pNH3Pa: curProps.pNH3Pa,
+      kfValue: curProps.k1,
+      krValue: curProps.k2,
+      kAdsNH3: curProps.kAdsNH3,
+      kAdsN2: curProps.kAdsN2,
+      kAdsH2: curProps.kAdsH2,
+      keqKpAtm: curProps.Kp,
+      rIntrinsicMolKgS: curProps.rIntrinsic,
+      thieleModulus: curProps.phiThiele,
+      equilibriumConversion: curProps.equilibriumConversion,
     });
   }
 

@@ -8,6 +8,7 @@ import {
 } from './types/eurokin';
 import { PRESET_SCENARIOS } from './lib/presets';
 import { runEurokinSimulation } from './lib/eurokinEngine';
+import { downloadSupervisedAuditExcel } from './lib/excelAuditDownload';
 
 // Workstation Components
 import { NavigationRail } from './components/NavigationRail';
@@ -40,7 +41,9 @@ import {
   AlertTriangle,
   ZoomIn,
   Sliders,
-  Sparkles
+  Sparkles,
+  FileSpreadsheet,
+  Loader2
 } from 'lucide-react';
 
 export function App() {
@@ -69,6 +72,8 @@ export function App() {
   const [customCriteria, setCustomCriteria] = useState<CustomCriterionDefinition[]>([]);
   const [resultsViewTab, setResultsViewTab] = useState<'all' | 'axial' | 'feasibility' | 'table'>('all');
   const [simulationLayoutMode, setSimulationLayoutMode] = useState<'stacked' | 'split'>('stacked');
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [excelExportError, setExcelExportError] = useState<string | null>(null);
   const [globalZoom, setGlobalZoom] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('simcat_global_zoom');
@@ -150,6 +155,18 @@ export function App() {
 
   const handleZNormalizedChange = (zNorm: number) => {
     setPlaybackState((prev) => ({ ...prev, currentZNormalized: zNorm }));
+  };
+
+  const handleDownloadSupervisedAudit = async () => {
+    setIsExportingExcel(true);
+    setExcelExportError(null);
+    try {
+      await downloadSupervisedAuditExcel(simulation);
+    } catch (err) {
+      setExcelExportError(err instanceof Error ? err.message : 'Excel export failed.');
+    } finally {
+      setIsExportingExcel(false);
+    }
   };
 
   return (
@@ -434,6 +451,25 @@ export function App() {
                         </button>
                       </div>
 
+                      {/* Prominent Supervised Audit Excel Download */}
+                      <button
+                        onClick={handleDownloadSupervisedAudit}
+                        disabled={isExportingExcel}
+                        className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs ${
+                          isExportingExcel
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-600 cursor-wait'
+                            : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-700 text-white'
+                        }`}
+                        title="Download 5-sheet formula-driven engineering audit workbook (.xlsx)"
+                      >
+                        {isExportingExcel ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isExportingExcel ? 'Generating .xlsx...' : 'Download Supervised Audit (.xlsx)'}</span>
+                      </button>
+
                       {/* Expand / Collapse Inspector */}
                       <button
                         onClick={() => setIsInspectorOpen(!isInspectorOpen)}
@@ -448,6 +484,18 @@ export function App() {
                       </button>
                     </div>
                   </div>
+
+                  {excelExportError && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-2.5 text-xs font-mono flex items-center justify-between gap-3">
+                      <span>{excelExportError}</span>
+                      <button
+                        onClick={() => setExcelExportError(null)}
+                        className="text-rose-600 hover:text-rose-900 font-bold cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
 
                   {/* Summary Metric Ribbon */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5 text-xs">

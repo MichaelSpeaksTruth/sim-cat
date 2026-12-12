@@ -11,6 +11,7 @@ import {
 import { solveAxialProfiles } from './axialSolver';
 import { calculatePengRobinsonState } from './nist/equationOfState';
 import { evaluateEurokinTransport } from './eurokinTransport';
+import { buildDefaultNH3SystemConfig, checkThermodynamicConsistency } from './nh3SystemConfig';
 
 export const GAS_CONSTANT = 8.314462618; // J/(mol·K)
 
@@ -96,16 +97,24 @@ export function runEurokinSimulation(
   const weiszLimit = 0.08;
 
   // Thiele modulus & internal effectiveness factor
-  const thieleModulus = Math.sqrt(Math.max(weiszPrater, 1e-8));
+  const shapeFactor = Math.min(1.0, Math.max(0.1, inputs.pelletShapeFactor ?? 1.0));
+  const enablePoreDiff = inputs.enablePoreDiffusion ?? true;
+  const enablePDrop = inputs.enablePressureDrop ?? true;
+
+  const thieleModulus = dp <= 1e-12 ? 0.0 : Math.sqrt(Math.max(weiszPrater, 0.0));
   let eta = 1.0;
-  if (thieleModulus < 0.1) {
-    eta = 1.0 - (Math.pow(3 * thieleModulus, 2) / 15.0);
-  } else {
-    const arg = 3.0 * thieleModulus;
-    const tanhArg = Math.tanh(arg);
-    eta = (1.0 / thieleModulus) * (1.0 / tanhArg - 1.0 / arg);
+  if (enablePoreDiff && dp > 1e-12) {
+    const xThiele = 3.0 * thieleModulus;
+    if (xThiele < 1e-6) {
+      eta = 1.0;
+    } else if (xThiele < 0.03) {
+      const x2 = xThiele * xThiele;
+      eta = 1.0 - x2 / 15.0 + (2.0 * x2 * x2) / 315.0 - (x2 * x2 * x2) / 1575.0;
+    } else {
+      eta = (1.0 / thieleModulus) * (1.0 / Math.tanh(xThiele) - 1.0 / xThiele);
+    }
+    eta = Math.max(1e-6, Math.min(1.0, eta));
   }
-  eta = Math.max(0.01, Math.min(1.0, eta));
 
   // External heat transfer (Wakao Nu correlation)
   const Nu = 2.0 + 1.1 * Math.pow(Math.max(Re, 1e-4), 0.6) * Math.pow(Pr, 1.0 / 3.0);
@@ -115,8 +124,9 @@ export function runEurokinSimulation(
 
   // Pressure drop (Ergun equation)
   const fm = ((1.0 - epsB) / Math.pow(epsB, 3)) * (1.75 + (150.0 * (1.0 - epsB) / Math.max(Re, 1e-5)));
-  const pressureDrop = (fm * gasDensity * Math.pow(superficialVelocity, 2) * L) / dp;
+  const pressureDrop = enablePDrop ? (fm * gasDensity * Math.pow(superficialVelocity, 2) * L) / dp : 0.0;
   const pressureDropLimit = (0.2 * P) / nSafe;
+  void shapeFactor;
 
   // Axial dispersion criterion (Mears & Gierman)
   const axialDispRatio = L / dp;
@@ -476,6 +486,9 @@ export function runEurokinSimulation(
   const ammoniaOutMolS = 2.0 * F_N2_feed * lastProfile.conversion;
   const ammoniaProductionRateKgH = ammoniaOutMolS * 0.0170305 * 3600.0;
 
+  const nh3ConfigSnapshot = buildDefaultNH3SystemConfig(inputs.proprietaryKineticOverrides);
+  const thermodynamicConsistency = checkThermodynamicConsistency(nh3ConfigSnapshot, T);
+
   return {
     inputs,
     hydrodynamics,
@@ -495,5 +508,7 @@ export function runEurokinSimulation(
     outletConversion: lastProfile.conversion,
     ammoniaProductionRateKgH,
     transportAssessment,
+    thermodynamicConsistency,
+    nh3ConfigSnapshot,
   };
 }

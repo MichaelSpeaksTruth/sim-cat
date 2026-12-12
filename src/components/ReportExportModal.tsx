@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { SimulationResult } from '../types/eurokin';
-import { X, Copy, Check, Download, FileCheck } from 'lucide-react';
+import { downloadSupervisedAuditExcel } from '../lib/excelAuditDownload';
+import { X, Copy, Check, Download, FileCheck, FileSpreadsheet, Loader2 } from 'lucide-react';
 
 interface ReportExportModalProps {
   simulation: SimulationResult;
@@ -10,6 +11,8 @@ interface ReportExportModalProps {
 export const ReportExportModal: React.FC<ReportExportModalProps> = ({ simulation, onClose }) => {
   const [copied, setCopied] = useState(false);
   const [exportFormat, setExportFormat] = useState<'markdown' | 'json'>('markdown');
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [excelError, setExcelError] = useState<string | null>(null);
 
   const { inputs, transport, criteria, overallStatus, passedCount, totalCount, reactorSuitability } = simulation;
 
@@ -94,6 +97,18 @@ ${reactorSuitability.actionableEngineeringSteps.map((step) => `- ${step}`).join(
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadExcel = async () => {
+    setIsExportingExcel(true);
+    setExcelError(null);
+    try {
+      await downloadSupervisedAuditExcel(simulation);
+    } catch (err) {
+      setExcelError(err instanceof Error ? err.message : 'Excel export failed.');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-50 rounded-lg/80 backdrop-blur-xs flex items-center justify-center p-4 select-none">
       <div className="bg-white rounded-xl shadow-xs border border-slate-200/80 shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
@@ -144,12 +159,34 @@ ${reactorSuitability.actionableEngineeringSteps.map((step) => `- ${step}`).join(
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 bg-slate-50 rounded-lg border-t border-slate-200/80 flex items-center justify-between">
+        {excelError && (
+          <div className="px-4 py-2 bg-rose-50 border-t border-rose-200 text-rose-700 text-[11px] font-mono">
+            {excelError}
+          </div>
+        )}
+        <div className="p-4 bg-slate-50 rounded-lg border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[10px] font-mono text-slate-500">
             NIST SRD 69 & Eurokin Compliant Format
           </span>
 
           <div className="flex items-center gap-2 font-mono text-xs">
+            <button
+              onClick={handleDownloadExcel}
+              disabled={isExportingExcel}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-bold transition-colors shadow-xs cursor-pointer ${
+                isExportingExcel
+                  ? 'bg-emerald-100 text-emerald-700 cursor-wait'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              }`}
+            >
+              {isExportingExcel ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+              )}
+              <span>{isExportingExcel ? 'Generating .xlsx...' : 'Download Supervised Audit (.xlsx)'}</span>
+            </button>
+
             <button
               onClick={handleCopy}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-lg border border-slate-300 transition-colors shadow-xs"

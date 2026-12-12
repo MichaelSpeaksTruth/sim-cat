@@ -150,6 +150,67 @@ export const InputConsole: React.FC<InputConsoleProps> = ({ inputs, onChange, on
         </button>
       </div>
 
+      {/* Coupled Physics & Reaction Mode Toggles (Ideal vs Non-Ideal) */}
+      <div className="px-3.5 py-2 bg-slate-50/60 border-b border-slate-200 flex flex-wrap items-center gap-3 text-[11px] font-mono">
+        <label className="flex items-center gap-1.5 cursor-pointer text-slate-700">
+          <input
+            type="checkbox"
+            checked={inputs.enablePoreDiffusion ?? true}
+            onChange={(e) => updateField('enablePoreDiffusion', e.target.checked)}
+            className="accent-blue-600 cursor-pointer"
+          />
+          <span>Pore Diffusion (η)</span>
+        </label>
+
+        <label className="flex items-center gap-1.5 cursor-pointer text-slate-700">
+          <input
+            type="checkbox"
+            checked={inputs.enablePressureDrop ?? true}
+            onChange={(e) => updateField('enablePressureDrop', e.target.checked)}
+            className="accent-blue-600 cursor-pointer"
+          />
+          <span>Ergun Pressure Drop (ΔP)</span>
+        </label>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-500">Mode:</span>
+          <select
+            value={inputs.reactionMode ?? 'reversible'}
+            onChange={(e) => updateField('reactionMode', e.target.value)}
+            className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-800"
+          >
+            <option value="reversible">Reversible</option>
+            <option value="synthesis">Synthesis Only</option>
+            <option value="decomposition">Decomposition Only</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-500">D_eff:</span>
+          <select
+            value={inputs.diffusivityMode ?? 'USER_SUPPLIED'}
+            onChange={(e) => updateField('diffusivityMode', e.target.value)}
+            className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-800"
+          >
+            <option value="USER_SUPPLIED">User Supplied</option>
+            <option value="BOSANQUET_AUTO">Bosanquet Auto</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-500">Shape ψ:</span>
+          <input
+            type="number"
+            step="0.05"
+            min="0.1"
+            max="1.0"
+            value={inputs.pelletShapeFactor ?? 1.0}
+            onChange={(e) => updateField('pelletShapeFactor', parseFloat(e.target.value))}
+            className="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-800"
+          />
+        </div>
+      </div>
+
       {/* Validation Warning Alert if any */}
       {validationWarnings.length > 0 && (
         <div className="p-3 bg-[#EF4444]/10 border-b border-[#EF4444]/30 text-[#EF4444] text-xs font-mono space-y-1">

@@ -1,9 +1,13 @@
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
-from flask import Flask, send_from_directory, request, jsonify
+from flask import Flask, send_from_directory, request, jsonify, send_file
+import io
 from flask_cors import CORS
 from simcat_engine import ReactorParameters, compute_simcat_assessment
+from excel_audit_export import export_audit_workbook_bytes
+from scripts.nist_data_audit import audit_species_database
 
 BASE_DIR = Path(__file__).resolve().parent
 DIST_DIR = BASE_DIR / "dist"
@@ -59,6 +63,32 @@ def assess_endpoint():
         return jsonify(result), 200
     except Exception as exc:
         return jsonify({"error": str(exc)}), 400
+
+@app.route("/api/audit/excel", methods=["POST", "OPTIONS"])
+def export_audit_excel_endpoint():
+    if request.method == "OPTIONS":
+        return jsonify({"status": "ok"}), 200
+    try:
+        payload = request.get_json(silent=True) or {}
+        xlsx_bytes = export_audit_workbook_bytes(payload)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        filename = f"SimCat_NH3_Audit_{stamp}.xlsx"
+        return send_file(
+            io.BytesIO(xlsx_bytes),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            as_attachment=True,
+            download_name=filename,
+        )
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+@app.route("/api/audit/nist", methods=["GET"])
+def nist_audit_endpoint():
+    try:
+        report = audit_species_database(n_species=6, m_temps=4, seed=42)
+        return jsonify(report), 200
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
 
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")

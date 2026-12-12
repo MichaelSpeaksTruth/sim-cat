@@ -117,6 +117,11 @@ The complete four-benchmark experimental reproduction matrix reflects canonical 
    - Results Explorer multi-view filtering (*Complete View*, *Axial Profile Only*, *Feasibility*, and *Numerical Slice Data Table*).
    - Catalyst Studio dynamic viewport scaling avoiding vertical scrolling, with KaTeX rendering for radial coordinate cutaways ($r = 0 \to R_p$).
    - Interactive Eurokin Metrics Guide explaining physical meanings, rate laws, and threshold criteria.
+6. **Modular $\text{NH}_3$ Kinetic Schema, NIST Audit & Supervised Excel Export** ([`docs/MODULAR_NH3_AND_AUDIT_PIPELINE.md`](file:///c:/Superceed_vscode/classified/sim-cat/docs/MODULAR_NH3_AND_AUDIT_PIPELINE.md)):
+   - Centralized, strongly-typed $\text{NH}_3$ kinetic/thermodynamic config ([`nh3_system_config.py`](file:///c:/Superceed_vscode/classified/sim-cat/nh3_system_config.py), [`src/lib/nh3SystemConfig.ts`](file:///c:/Superceed_vscode/classified/sim-cat/src/lib/nh3SystemConfig.ts)) decoupling rate constants ($k_f, k_r$), van 't Hoff adsorption constants ($K_{\text{ads},i}$), and equilibrium ($K_{\text{eq}}$), with automated thermodynamic consistency checks and proprietary override hooks.
+   - Coupled pore diffusion (Bosanquet + Thiele/effectiveness $\eta$) and Ergun pressure drop ($\frac{dP}{dz}$) toggles (`enablePoreDiffusion`, `enablePressureDrop`, `pelletShapeFactor`, `reactionMode`) in both TypeScript and Python ([`axial_reactor_solver.py`](file:///c:/Superceed_vscode/classified/sim-cat/axial_reactor_solver.py)).
+   - Automated random NIST thermochemical & transport data audit pipeline ([`scripts/nist_data_audit.py`](file:///c:/Superceed_vscode/classified/sim-cat/scripts/nist_data_audit.py)) generating JSON/CSV discrepancy reports.
+   - 5-sheet formula-driven `openpyxl` audit workbook generator ([`excel_audit_export.py`](file:///c:/Superceed_vscode/classified/sim-cat/excel_audit_export.py)) exposed via `POST /api/audit/excel` and the **Download Supervised Audit (.xlsx)** button in Results Explorer & Report Export.
 
 ---
 
@@ -143,7 +148,7 @@ npm install
 # Start local workstation development server
 npm run dev
 
-# Run automated scientific verification suite (84 tests)
+# Run automated scientific & audit verification suite (87 Vitest tests)
 npm test
 
 # Build production bundle
@@ -151,6 +156,21 @@ npm run build
 
 # Preview production build
 npm run preview
+```
+
+### Python Backend, NIST Audit & Supervised Excel Export
+```bash
+# Install Python dependencies
+pip install -r requirements.txt
+
+# Start Flask API server (serves /api/assess, /api/audit/excel, /api/audit/nist on port 10000)
+python server.py
+
+# Run Python mass-conservation, physical-limits, NIST & Excel integrity tests
+python -m unittest discover -s tests -v
+
+# Run automated random NIST SRD 69 data audit (outputs JSON/CSV reports)
+python scripts/nist_data_audit.py --num-species 6 --num-temps 4
 ```
 
 ### Production Deployment (Vercel Frontend + Render Python Backend)

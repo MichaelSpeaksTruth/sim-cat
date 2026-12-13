@@ -58,15 +58,14 @@ This document describes the four modular engineering and auditing subsystems add
 
 **Files:** [`excel_audit_export.py`](file:///c:/Superceed_vscode/classified/sim-cat/excel_audit_export.py), [`server.py`](file:///c:/Superceed_vscode/classified/sim-cat/server.py), [`src/lib/excelAuditDownload.ts`](file:///c:/Superceed_vscode/classified/sim-cat/src/lib/excelAuditDownload.ts), [`src/App.tsx`](file:///c:/Superceed_vscode/classified/sim-cat/src/App.tsx), [`src/components/ReportExportModal.tsx`](file:///c:/Superceed_vscode/classified/sim-cat/src/components/ReportExportModal.tsx)
 
-Generates a lean, 100% formula-driven 2-tab `openpyxl` workbook (`SimCat_NH3_Audit_<YYYYMMDD_HHMM>.xlsx`) via `POST /api/audit/excel`:
-1. **`Executive_Audit`** — single-page summary (max 8 columns wide) with 4 compact tables:
-   - *Table A:* Operating, geometry, catalyst inputs & physics toggles (`enable_eta`, `enable_dP`), plus live Excel formulas for mole-fraction sum, `MW_0`, `F_N2,0`, `A_bed`, and mass flux `G`.
-   - *Table B:* Active participating species only (`N2`, `H2`, `NH3`, plus `Ar` only if present) with NIST audit status and live stoichiometric mass conservation formula (`SUMPRODUCT(MW, nu)`).
-   - *Table C:* Kinetics & equilibrium constant verification at Inlet, Mid-Bed ($z/L=0.5$), and Outlet with live Excel formulas for $k_f, k_r, K_{\text{eq}}, (k_f/k_r)^{0.5}$, and thermodynamic `% diff`.
-   - *Table D:* Key reactor audit KPIs (`X_N2,out`, `X_eq,out`, `Delta P` in bar, `Delta P / P_0`, `eta_min`, and `Max Mass Balance Err`) computed via live Excel formulas referencing `Axial_Profile`.
-2. **`Axial_Profile`** — 11 evenly spaced stations ($z/L = 0.0, 0.1, \dots, 1.0$) across 20 columns with Blue ODE solver state inputs (`T`, `P [bar]`, `F_i`, `D_eff`) and Black live Excel formulas for `z`, `dP`, partial pressures `p_i [bar]`, `k_f`, `k_r`, `r_intrinsic`, `Thiele phi`, `Effectiveness eta`, `r_effective`, `Conversion X [%]`, and `Mass Balance Err [%]`.
+Generates a lean, data-only, 100% formula-driven 2-tab `openpyxl` workbook (`SimCat_NH3_Audit_<YYYYMMDD_HHMM>.xlsx`) via `POST /api/audit/excel`:
+1. **`Executive_Audit`** — single-page summary (max 8 columns wide, landscape fit-to-1-page) with 3 tight, data-only tables and zero legends or filler columns:
+   - *Table 1 (Reactor & Catalyst Inputs):* `Parameter | Value | Units` (`T0`, `P0 [bar]`, `m_dot`, feed mole fractions, `Feed Mole Fraction Sum`, `L`, `Dt`, `A`, `G`, `eps_b`, `W_cat`, `dp`, `eps_p`, `tau_p`, `rho_cat`; toggle rows shown only if explicitly `OFF`).
+   - *Table 2 (Species & NIST Constants):* Participating species only (`N2`, `H2`, `NH3`, plus `Ar` only if present) with `MW [g/mol]`, `Stoich nu_i`, `dHf_298 [kJ/mol]`, `S_298 [J/(mol*K)]`, and a live `SUMPRODUCT` `Stoichiometric Mass Check`.
+   - *Table 3 (Kinetics, Equilibrium & Reactor KPIs):* Compact 2-row constants block (`A_f`, `Ea_f`, `A_r`, `Ea_r`, `R`, `eps_NH3`, `D_eff`, `n`), live formulas at `Inlet`, `Mid-Bed`, and `Outlet` for `T`, `k_f`, `k_r`, `K_eq (Model)`, `(kf/kr)^0.5`, and `Diff [%]` vs NIST `K_eq`, plus live Reactor Summary KPIs (`Outlet N2 Conversion [%]`, `Equilibrium Conversion [%]`, `Pressure Drop dP [bar]`, `Min Effectiveness eta [-]`, `Max Mass Balance Error [%]`).
+2. **`Axial_Profile`** — 11 evenly spaced stations ($z/L = 0.0, 0.1, \dots, 1.0$) across 18 core columns (`z/L`, `T`, `P [bar]`, `dP [bar]`, `F_N2`, `F_H2`, `F_NH3`, `p_N2 [bar]`, `p_H2 [bar]`, `p_NH3 [bar]`, `k_f`, `k_r`, `r_intrinsic`, `Thiele phi`, `Effectiveness eta`, `r_effective`, `Conversion X [%]`, `Mass Balance Err [%]`, plus `D_eff` only if spatially varying), with live Excel formulas for all derived columns.
 
-**Formatting:** Frozen header panes, **Blue font (`#0000FF`)** for inputs/constants/solver states vs. **Black font (`#000000`)** for Excel formulas, pressures in `bar`, conversions in `%`, and auto-fitted column widths.
+**Formatting:** Neutral dark headers, standard black text, subtle zebra striping, thin grid borders, frozen header panes, pressures in `bar`, conversions in `%`, and landscape 1-page print scaling (`fitToWidth=1, fitToHeight=1`).
 
 ---
 

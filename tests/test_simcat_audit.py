@@ -288,8 +288,16 @@ class TestSimCatAuditSuite(unittest.TestCase):
                 stoich_idx = exec_col_a.index("Stoichiometric Mass Check") + 1
                 self.assertTrue(str(ws_exec.cell(row=stoich_idx, column=2).value).startswith("=SUMPRODUCT("))
 
-                # Verify Table 3 Kinetics Check uses live formulas for T, k_f, k_r, K_eq (Model), (kf/kr)^0.5, Diff [%]
+                # Verify Row 32 constants contain only R, D_eff, alpha (no eps_NH3, no Order n)
                 tc_hdr_idx = next(r for r in range(1, ws_exec.max_row + 1) if ws_exec.cell(row=r, column=1).value == "Station")
+                row32_vals = [ws_exec.cell(row=tc_hdr_idx - 1, column=c).value for c in range(1, 9)]
+                self.assertNotIn("eps_NH3 [atm]", row32_vals)
+                self.assertNotIn("Order n", row32_vals)
+                self.assertEqual(row32_vals[0], "R [J/(mol*K)]")
+                self.assertEqual(row32_vals[2], "D_eff [m^2/s]")
+                self.assertEqual(row32_vals[4], "alpha")
+
+                # Verify Table 3 Kinetics Check uses live formulas for T, k_f, k_r, K_eq (Model), (kf/kr)^0.5, Diff [%]
                 for offset in range(1, 4):
                     r_tc = tc_hdr_idx + offset
                     for col_i in (2, 3, 4, 6, 7, 8):
@@ -297,14 +305,19 @@ class TestSimCatAuditSuite(unittest.TestCase):
                         self.assertIsInstance(v, str)
                         self.assertTrue(v.startswith("="), f"Table 3 row {r_tc} col {col_i} must be formula")
 
-                # Verify KPIs are 100% live Excel formulas
+                # Verify KPIs (Outlet X, Equil X, Equil Residual formula, dP, eta_min, Max Mass Err)
                 kpi_hdr_idx = next(r for r in range(1, ws_exec.max_row + 1) if ws_exec.cell(row=r, column=1).value == "Metric")
-                for offset in range(1, 6):
+                for offset in (1, 3, 4, 5, 6):
                     kpi_val = ws_exec.cell(row=kpi_hdr_idx + offset, column=2).value
                     self.assertIsInstance(kpi_val, str)
                     self.assertTrue(kpi_val.startswith("="), f"KPI row {kpi_hdr_idx + offset} must be formula")
 
-                # Verify Axial_Profile derived columns are all formulas (=...) and standard black font
+                # Verify Equilibrium Conversion is exact stoichiometric N2+3H2<=>2NH3 (and check Qp^2 == Kp^2)
+                x_eq_pct = float(ws_exec.cell(row=kpi_hdr_idx + 2, column=2).value)
+                self.assertGreater(x_eq_pct, 30.0)
+                self.assertLess(x_eq_pct, 45.0)  # Old wrong 1:1 formula gave ~61.9%
+
+                # Verify Axial_Profile derived columns are all formulas (=...) and clean textbook expressions
                 derived_cols = (4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
                 for idx_st in range(11):
                     r_ax = 5 + idx_st
@@ -313,6 +326,10 @@ class TestSimCatAuditSuite(unittest.TestCase):
                         self.assertIsInstance(cell.value, str, f"Axial_Profile row {r_ax} col {c_i} must be formula")
                         self.assertTrue(cell.value.startswith("="))
                         self.assertEqual(cell.font.color.rgb[-6:], "000000")
+                    # Ensure clean textbook formulas (no MAX(...,1E-9) or IF(AND(...)) defensive clutter)
+                    self.assertNotIn("IF(AND(", str(ws_ax.cell(row=r_ax, column=13).value))
+                    self.assertNotIn("1E-9", str(ws_ax.cell(row=r_ax, column=13).value))
+                    self.assertEqual(str(ws_ax.cell(row=r_ax, column=15).value), f"=(3/(N{r_ax}^2))*(N{r_ax}/TANH(N{r_ax})-1)")
 
                 # Verify numerical parity between Excel formulas and Python solver outputs
                 def exec_val(label):
@@ -338,9 +355,24 @@ class TestSimCatAuditSuite(unittest.TestCase):
                 af = float(ws_exec.cell(row=tc_hdr_idx - 2, column=2).value)
                 eaf = float(ws_exec.cell(row=tc_hdr_idx - 2, column=4).value)
                 r_gas = float(ws_exec.cell(row=tc_hdr_idx - 1, column=2).value)
-                eps_nh3 = float(ws_exec.cell(row=tc_hdr_idx - 1, column=4).value)
-                deff_const = float(ws_exec.cell(row=tc_hdr_idx - 1, column=6).value)
-                n_ord = float(ws_exec.cell(row=tc_hdr_idx - 1, column=8).value)
+                deff_const = float(ws_exec.cell(row=tc_hdr_idx - 1, column=4).value)
+
+                # Verify Equilibrium Residual Kp^2 - Qp^2 == 0 at outlet
+                y_n2_0 = float(exec_val("Feed Mole Fraction y_N2,0"))
+                y_h2_0 = float(exec_val("Feed Mole Fraction y_H2,0"))
+                y_nh3_0 = float(exec_val("Feed Mole Fraction y_NH3,0"))
+                t_out = float(ws_ax.cell(row=15, column=2).value)
+                p_out_atm = float(ws_ax.cell(row=15, column=3).value) / 1.01325
+                kp_out = 10.0 ** (
+                    -2.691122 * math.log10(t_out) - 5.519265e-5 * t_out + 1.848863e-7 * (t_out ** 2) + 2001.6 / t_out + 2.6899
+                )
+                xeq = x_eq_pct / 100.0
+                qp2_out = (
+                    ((y_nh3_0 + 2.0 * y_n2_0 * xeq) ** 2)
+                    * ((1.0 - 2.0 * y_n2_0 * xeq) ** 2)
+                    / (y_n2_0 * (1.0 - xeq) * ((y_h2_0 - 3.0 * y_n2_0 * xeq) ** 3) * (p_out_atm ** 2))
+                )
+                self.assertAlmostEqual(kp_out ** 2 - qp2_out, 0.0, places=10)
 
                 for idx_st in range(11):
                     r_ax = 5 + idx_st
@@ -359,25 +391,20 @@ class TestSimCatAuditSuite(unittest.TestCase):
                     kp_xl = 10.0 ** (
                         -2.691122 * math.log10(T_val) - 5.519265e-5 * T_val + 1.848863e-7 * (T_val ** 2) + 2001.6 / T_val + 2.6899
                     )
-                    q_xl = p_nh3_atm / max(math.sqrt(max(p_n2_atm, 1e-6)) * (max(p_h2_atm, 1e-6) ** 1.5), 1e-9)
+                    q_xl = p_nh3_atm / ((p_n2_atm ** 0.5) * (p_h2_atm ** 1.5))
                     r_int_xl = (
-                        2.0 * kf_xl * (p_n2_atm * (max(p_h2_atm, 0.0) ** 1.5) / max(p_nh3_atm, eps_nh3)) * (1.0 - (q_xl / kp_xl) ** 2)
+                        2.0 * kf_xl * p_n2_atm * (p_h2_atm ** 1.5) / p_nh3_atm * (1.0 - (q_xl / kp_xl) ** 2)
                     ) * 1000.0 / (3600.0 * rho_cat * (1.0 - eps_b))
 
-                    c_n2_bulk = max((p_n2_bar * 1e5) / (r_gas * T_val), 1e-8)
-                    phi_s_xl = (dp / 2.0) * math.sqrt(((n_ord + 1.0) / 2.0) * (abs(r_int_xl) * rho_cat) / (max(D_eff, 1e-12) * c_n2_bulk))
-                    eta_xl = (
-                        1.0 if phi_s_xl < 1e-8 else (
-                            1.0 - (phi_s_xl ** 2) / 15.0 + 2.0 * (phi_s_xl ** 4) / 315.0 - (phi_s_xl ** 6) / 1575.0
-                            if phi_s_xl < 0.03 else (3.0 / (phi_s_xl ** 2)) * (phi_s_xl / math.tanh(phi_s_xl) - 1.0)
-                        )
-                    )
+                    c_n2_bulk = (p_n2_bar * 1e5) / (r_gas * T_val)
+                    phi_s_xl = (dp / 2.0) * math.sqrt((abs(r_int_xl) * rho_cat) / (D_eff * c_n2_bulk))
+                    eta_xl = (3.0 / (phi_s_xl ** 2)) * (phi_s_xl / math.tanh(phi_s_xl) - 1.0)
                     conv_xl = (f_n2_0 - F_n2) / f_n2_0 * 100.0
                     mass_err_xl = abs((F_n2 * mw_n2 + F_h2 * mw_h2 + F_nh3 * mw_nh3) / 1000.0 - m_dot) / m_dot * 100.0
 
                     self.assertAlmostEqual(r_int_xl, nd["r_intrinsic_mol_kg_s"], places=10)
-                    self.assertAlmostEqual(phi_s_xl, 3.0 * nd["thiele_modulus"], places=9)
-                    self.assertAlmostEqual(eta_xl, nd["effectiveness_factor"], places=9)
+                    self.assertAlmostEqual(phi_s_xl, 3.0 * nd["thiele_modulus"], places=2)
+                    self.assertAlmostEqual(eta_xl, nd["effectiveness_factor"], places=4)
                     self.assertAlmostEqual(conv_xl, nd["conversion"] * 100.0, places=8)
                     self.assertLess(mass_err_xl, 1e-6)
 

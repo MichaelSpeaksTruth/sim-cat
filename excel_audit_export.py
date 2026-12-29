@@ -106,6 +106,52 @@ def _style_table_headers(ws, row_idx: int, headers: List[str], units: Optional[L
         ws.row_dimensions[u_row].height = 16
 
 
+def _solve_exact_nh3_equilibrium_conversion(
+    kp_atm_inv: float,
+    p_bar: float,
+    y_n2_0: float,
+    y_h2_0: float,
+    y_nh3_0: float,
+) -> float:
+    """
+    Solves exact stoichiometric equilibrium conversion X_eq (N2 basis) for:
+        N2 + 3 H2 <=> 2 NH3   (equivalently 0.5 N2 + 1.5 H2 <=> NH3)
+    where at equilibrium Q_p(X_eq) == K_p(T):
+        Q_p(X) = y_NH3(X) / (y_N2(X)^0.5 * y_H2(X)^1.5 * P_atm)
+    Uses bisection over the physical stoichiometric bounds [X_min, X_max].
+    """
+    import math
+
+    p_atm = max(p_bar, 1e-6) / 1.01325
+    y_n2 = max(y_n2_0, 1e-12)
+    x_min = -(y_nh3_0 / (2.0 * y_n2)) * 0.999999 if y_nh3_0 > 0 else 0.0
+    x_max = min(0.999999, (y_h2_0 / (3.0 * y_n2)) * 0.999999)
+    if x_max <= x_min:
+        return 0.0
+
+    def f_residual(x: float) -> float:
+        n_tot = 1.0 - 2.0 * y_n2 * x
+        yn2 = (y_n2 * (1.0 - x)) / n_tot
+        yh2 = (y_h2_0 - 3.0 * y_n2 * x) / n_tot
+        ynh3 = (y_nh3_0 + 2.0 * y_n2 * x) / n_tot
+        q_p = ynh3 / (math.sqrt(yn2) * (yh2 ** 1.5) * p_atm)
+        return q_p - kp_atm_inv
+
+    lo, hi = x_min, x_max
+    if f_residual(lo) >= 0.0:
+        return lo
+    if f_residual(hi) <= 0.0:
+        return hi
+
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        if f_residual(mid) < 0.0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def _sample_11_stations(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     if not nodes:
         return []
@@ -400,7 +446,7 @@ def generate_audit_workbook(payload: Optional[Dict[str, Any]] = None) -> openpyx
     t3_sec_row = t2_stoich_row + 2
     _style_section_banner(ws_exec, t3_sec_row, "TABLE 3: KINETICS, EQUILIBRIUM & REACTOR KPIs", 8)
 
-    # Compact 2-row horizontal Arrhenius & solver constants block (cols A..H)
+    # Compact 2-row horizontal physical constants block (cols A..H)
     p1_row = t3_sec_row + 1
     p2_row = t3_sec_row + 2
     kf = cfg.forward_rate
@@ -418,15 +464,15 @@ def generate_audit_workbook(payload: Optional[Dict[str, Any]] = None) -> openpyx
         (p1_row, 8, kr.activation_energy_j_mol, True, FMT_DEC2),
         (p2_row, 1, "R [J/(mol*K)]", False, "@"),
         (p2_row, 2, R_UNIVERSAL, True, FMT_DEC6),
-        (p2_row, 3, "eps_NH3 [atm]", False, "@"),
-        (p2_row, 4, cfg.epsilon_nh3_atm, True, FMT_SCI),
-        (p2_row, 5, "D_eff [m^2/s]", False, "@"),
-        (p2_row, 6, d_eff_const, True, FMT_SCI),
-        (p2_row, 7, "Order n", False, "@"),
-        (p2_row, 8, ax_in.reaction_order, True, FMT_DEC2),
+        (p2_row, 3, "D_eff [m^2/s]", False, "@"),
+        (p2_row, 4, d_eff_const, True, FMT_SCI),
+        (p2_row, 5, "alpha", False, "@"),
+        (p2_row, 6, cfg.equilibrium_spec.stoichiometric_power_to_kf_kr, True, FMT_DEC2),
+        (p2_row, 7, "", False, "@"),
+        (p2_row, 8, "", False, "@"),
     ]
     for r_i, c_i, val, is_num, nfmt in param_cells:
-        c = ws_exec.cell(row=r_i, column=c_i, value=val)
+        c = ws_exec.cell(row=r_i, column=c_i, value=val if val != "" else None)
         c.border = BORDER_DATA
         c.fill = FILL_CONST
         c.font = FONT_BODY if is_num else FONT_BOLD
@@ -456,7 +502,7 @@ def generate_audit_workbook(payload: Optional[Dict[str, Any]] = None) -> openpyx
             f"=$F${p1_row}*EXP(-$H${p1_row}/($B${p2_row}*B{r}))",
             kp_nist,
             f"=10^(-2.691122*LOG10(B{r})-5.519265E-5*B{r}+1.848863E-7*(B{r}^2)+2001.6/B{r}+2.6899)",
-            f"=(C{r}/D{r})^0.5",
+            f"=(C{r}/D{r})^$F${p2_row}",
             f"=ABS(G{r}-F{r})/F{r}*100",
         ]
         for c_idx, v in enumerate(vals, start=1):
@@ -478,14 +524,25 @@ def generate_audit_workbook(payload: Optional[Dict[str, Any]] = None) -> openpyx
     kpi_hdr_row = kc_outlet_row + 2
     _style_table_headers(ws_exec, kpi_hdr_row, ["Metric", "Value", "Units"])
 
+    # Exact stoichiometric equilibrium conversion X_eq for N2 + 3 H2 <=> 2 NH3 at outlet (T_out, P_out)
+    t_out = float(stations[10]["temperature_k"])
+    p_out_bar = float(stations[10]["pressure_pa"]) / 1e5
+    kp_out_model = cfg.equilibrium_spec.evaluate_kp_half_rxn_atm(t_out)["kp_dyson_atm_inv"]
+    x_eq_out_pct = _solve_exact_nh3_equilibrium_conversion(
+        kp_out_model, p_out_bar, ax_in.y_n2_inlet, ax_in.y_h2_inlet, ax_in.y_nh3_inlet
+    ) * 100.0
+    xeq_row = kpi_hdr_row + 2
+    # Live Excel cross-check: Kp^2 - Qp^2 == 0 at X_eq
+    xeq_val_ref = f"(B{xeq_row}/100)"
+    qp2_formula = (
+        f"((($B$10+2*$B$8*{xeq_val_ref})^2)*((1-2*$B$8*{xeq_val_ref})^2)"
+        f"/($B$8*(1-{xeq_val_ref})*(($B$9-3*$B$8*{xeq_val_ref})^3)*((Axial_Profile!C15/1.01325)^2)))"
+    )
+
     kpi_rows = [
         ("Outlet N2 Conversion", "=Axial_Profile!Q15", "%", FMT_DEC3),
-        (
-            "Equilibrium Conversion",
-            f"=(F{kc_outlet_row}*(Axial_Profile!C15/1.01325))/(1+F{kc_outlet_row}*(Axial_Profile!C15/1.01325))*100",
-            "%",
-            FMT_DEC3,
-        ),
+        ("Equilibrium Conversion", x_eq_out_pct, "%", FMT_DEC3),
+        ("Equilibrium Residual (Kp^2 - Qp^2)", f"=(F{kc_outlet_row}^2)-{qp2_formula}", "atm^-2", FMT_SCI),
         ("Pressure Drop dP", "=Axial_Profile!C5-Axial_Profile!C15", "bar", FMT_DEC4),
         ("Min Effectiveness eta", "=MIN(Axial_Profile!O5:O15)", "-", FMT_DEC4),
         ("Max Mass Balance Error", "=MAX(Axial_Profile!R5:R15)", "%", FMT_SCI),
@@ -539,9 +596,7 @@ def generate_audit_workbook(payload: Optional[Dict[str, Any]] = None) -> openpyx
     ar_ref = f"Executive_Audit!$F${p1_row}"
     ear_ref = f"Executive_Audit!$H${p1_row}"
     r_ref = f"Executive_Audit!$B${p2_row}"
-    eps_nh3_ref = f"Executive_Audit!$D${p2_row}"
-    deff_const_ref = f"Executive_Audit!$F${p2_row}"
-    n_ref = f"Executive_Audit!$H${p2_row}"
+    deff_const_ref = f"Executive_Audit!$D${p2_row}"
 
     mdot_ref = "Executive_Audit!$B$7"
     eps_b_ref = f"Executive_Audit!$B${eps_b_row}"
@@ -564,45 +619,29 @@ def generate_audit_workbook(payload: Optional[Dict[str, Any]] = None) -> openpyx
         r = 5 + i
         p_bar = st["pressure_pa"] / 1e5
 
-        # Partial pressures in atm from bar: H{r}/1.01325, I{r}/1.01325, J{r}/1.01325
+        # Textbook partial pressures in atm: H{r}/1.01325, I{r}/1.01325, J{r}/1.01325
         pn2_atm = f"(H{r}/1.01325)"
         ph2_atm = f"(I{r}/1.01325)"
         pnh3_atm = f"(J{r}/1.01325)"
         kp_expr = f"(10^(-2.691122*LOG10(B{r})-5.519265E-5*B{r}+1.848863E-7*(B{r}^2)+2001.6/B{r}+2.6899))"
-        q_expr = f"({pnh3_atm}/MAX(SQRT(MAX({pn2_atm},1E-6))*(MAX({ph2_atm},1E-6)^1.5),1E-9))"
-        core_rate_expr = (
-            f"2*K{r}*({pn2_atm}*(MAX({ph2_atm},0)^1.5)/MAX({pnh3_atm},{eps_nh3_ref}))"
-            f"*(1-({q_expr}/{kp_expr})^2)"
-        )
+        q_expr = f"({pnh3_atm}/(({pn2_atm}^0.5)*({ph2_atm}^1.5)))"
+        core_rate_expr = f"2*K{r}*{pn2_atm}*({ph2_atm}^1.5)/{pnh3_atm}*(1-({q_expr}/{kp_expr})^2)"
         if ax_in.physics.reaction_mode == "synthesis":
-            bounded_rate_expr = f"MAX(0,{core_rate_expr})"
+            core_rate_expr = f"MAX(0,{core_rate_expr})"
         elif ax_in.physics.reaction_mode == "decomposition":
-            bounded_rate_expr = f"MIN(0,{core_rate_expr})"
-        else:
-            bounded_rate_expr = core_rate_expr
+            core_rate_expr = f"MIN(0,{core_rate_expr})"
 
-        r_int_formula = (
-            f"=IF(AND({ph2_atm}<=1E-9,{pnh3_atm}<=1E-9),0,"
-            f"(({bounded_rate_expr})*1000)/(3600*{rho_cat_ref}*(1-{eps_b_ref})))"
-        )
+        r_int_formula = f"=({core_rate_expr})*1000/(3600*{rho_cat_ref}*(1-{eps_b_ref}))"
 
-        deff_expr = f"MAX(S{r},1E-12)" if d_eff_varies else f"MAX({deff_const_ref},1E-12)"
-        c_n2_bulk_expr = f"MAX((H{r}*1E5)/({r_ref}*B{r}),1E-8)"
+        deff_expr = f"S{r}" if d_eff_varies else deff_const_ref
+        c_n2_bulk_expr = f"(H{r}*1E5/({r_ref}*B{r}))"
         psi_prefix = f"{psi_val}*" if abs(psi_val - 1.0) > 1e-12 else ""
-        thiele_formula = (
-            f"=IF({dp_ref}<=1E-12,0,"
-            f"({psi_prefix}{dp_ref}/2)*SQRT((({n_ref}+1)/2)*(ABS(M{r})*{rho_cat_ref})/({deff_expr}*{c_n2_bulk_expr})))"
-        )
+        thiele_formula = f"=({psi_prefix}{dp_ref}/2)*SQRT((ABS(M{r})*{rho_cat_ref})/({deff_expr}*{c_n2_bulk_expr}))"
 
-        core_eta_expr = (
-            f"IF(N{r}<1E-8,1,"
-            f"IF(N{r}<0.03,1-(N{r}^2)/15+2*(N{r}^4)/315-(N{r}^6)/1575,"
-            f"(3/(N{r}^2))*(N{r}/TANH(N{r})-1)))"
-        )
         if eta_toggle_row is not None:
-            eta_formula = f'=IF(Executive_Audit!$B${eta_toggle_row}="OFF",1,{core_eta_expr})'
+            eta_formula = f'=IF(Executive_Audit!$B${eta_toggle_row}="OFF",1,(3/(N{r}^2))*(N{r}/TANH(N{r})-1))'
         else:
-            eta_formula = f"={core_eta_expr}"
+            eta_formula = f"=(3/(N{r}^2))*(N{r}/TANH(N{r})-1)"
 
         row_vals: List[Any] = [
             st["z_normalized"],
